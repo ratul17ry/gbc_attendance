@@ -1,5 +1,5 @@
 // ===== GOOGLE SHEETS SYNC URL =====
-const SYNC_URL = "https://script.google.com/macros/s/AKfycbzw8EghZQkR5X9qy0pwGCnMHJNAuEE9_LTdTe8W9GM-kjFHfqC_ngDIUHHs_MULD172Rg/exec";
+const SYNC_URL = "https://script.google.com/macros/s/AKfycbwuTaJJicQvvWq_BjJMjNfHShmNNaeRAqqVvVTKhicVaFfZthB4IoFCgZfTreESCRWtTw/exec";
 
 // ===== DEFAULT CONFIGURATION =====
 const DEFAULT_SETTINGS = {
