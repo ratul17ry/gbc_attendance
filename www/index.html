@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GBC Offline Attendance</title>
+  <link rel="stylesheet" href="style.css" />
+  <script defer src="libs/face-api.min.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Header -->
+  <header class="topbar">
+    <div>
+      <h1>Gossaigaon B.Ed. College</h1>
+      <small id="modelStatus">Loading offline face models...</small>
+    </div>
+    <button id="logoutBtn" class="btn btn-danger btn-sm hidden" onclick="logout()">Logout</button>
+  </header>
+
+  <!-- LOGIN VIEW -->
+  <main id="loginView" class="container">
+    <div class="card login-card">
+      <h2>Attendance Portal Login</h2>
+      <p class="muted">Offline Face &amp; Campus GPS Verification</p>
+      <div class="form-group">
+        <label>User ID (Admin or Staff ID)</label>
+        <input type="text" id="loginUser" placeholder="e.g. admin or GBC001" autocomplete="off" />
+      </div>
+      <div class="form-group">
+        <label>Password / PIN</label>
+        <input type="password" id="loginPass" placeholder="Enter PIN or Password" />
+      </div>
+      <button class="btn btn-primary btn-block" onclick="handleLogin()">Login</button>
+      <p class="hint">Default Admin: <b>admin</b> / <b>admin123</b></p>
+    </div>
+  </main>
+
+  <!-- STAFF VIEW (Attendance Only) -->
+  <main id="staffView" class="container hidden">
+    <div class="card">
+      <div class="row-between">
+        <div>
+          <h2 id="staffWelcome">Staff Name</h2>
+          <small id="staffMeta" class="muted"></small>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="checkGPS()">Refresh GPS</button>
+      </div>
+
+      <div id="gpsBox" class="status-box status-warn">
+        Checking GPS location...
+      </div>
+
+      <div class="video-wrap">
+        <video id="staffVideo" autoplay muted playsinline></video>
+      </div>
+
+      <div class="btn-grid">
+        <button id="btnCheckIn" class="btn btn-success" onclick="markAttendance('IN')" disabled>Mark Check-IN</button>
+        <button id="btnCheckOut" class="btn btn-warning" onclick="markAttendance('OUT')" disabled>Mark Check-OUT</button>
+      </div>
+
+      <div id="staffTodayLog" class="today-log"></div>
+    </div>
+  </main>
+
+  <!-- ADMIN VIEW -->
+  <main id="adminView" class="container hidden">
+    <nav class="tabs">
+      <button class="tab active" onclick="switchAdminTab('enroll', this)">Enroll Staff</button>
+      <button class="tab" onclick="switchAdminTab('staffList', this)">Staff List</button>
+      <button class="tab" onclick="switchAdminTab('logs', this)">Logs &amp; Export</button>
+      <button class="tab" onclick="switchAdminTab('settings', this)">Geofence</button>
+    </nav>
+
+    <!-- TAB 1: ENROLL STAFF -->
+    <section id="tab-enroll" class="card admin-tab">
+      <h3>Enroll New Staff Member</h3>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Staff ID</label>
+          <input type="text" id="empId" placeholder="e.g. GBC001" />
+        </div>
+        <div class="form-group">
+          <label>Full Name</label>
+          <input type="text" id="empName" placeholder="Full Name" />
+        </div>
+        <div class="form-group">
+          <label>Designation</label>
+          <input type="text" id="empDesig" placeholder="e.g. Assistant Professor / LDA" />
+        </div>
+        <div class="form-group">
+          <label>Login PIN / Password</label>
+          <input type="text" id="empPin" placeholder="e.g. 1234" />
+        </div>
+      </div>
+
+      <div class="video-wrap">
+        <video id="adminVideo" autoplay muted playsinline></video>
+      </div>
+      <button class="btn btn-primary btn-block" onclick="enrollStaff()">Capture Face &amp; Save Staff</button>
+    </section>
+
+    <!-- TAB 2: STAFF LIST -->
+    <section id="tab-staffList" class="card admin-tab hidden">
+      <h3>Enrolled Staff (<span id="staffCount">0</span>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Name</th>
+              <th>Designation</th>
+              <th>PIN</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="staffTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: LOGS & EXPORT -->
+    <section id="tab-logs" class="card admin-tab hidden">
+      <div class="row-between wrap-gap">
+        <h3>Attendance Register</h3>
+        <div class="row-gap">
+          <input type="month" id="filterMonth" onchange="renderLogs()" />
+          <button class="btn btn-success btn-sm" onclick="exportCSV()">Download CSV</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Time</th>
+              <th>Staff ID</th>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Dist (m)</th>
+            </tr>
+          </thead>
+          <tbody id="logsTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 4: GEOFENCE & SETTINGS -->
+    <section id="tab-settings" class="card admin-tab hidden">
+      <h3>College Campus Geofence</h3>
+      <p class="muted">Stand at the center of Gossaigaon B.Ed. College campus and tap "Use Current GPS" for best accuracy.</p>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>College Latitude</label>
+          <input type="number" step="any" id="setLat" />
+        </div>
+        <div class="form-group">
+          <label>College Longitude</label>
+          <input type="number" step="any" id="setLng" />
+        </div>
+        <div class="form-group">
+          <label>Allowed Radius (meters)</label>
+          <input type="number" id="setRadius" />
+        </div>
+        <div class="form-group">
+          <label>Change Admin Password</label>
+          <input type="text" id="setAdminPass" placeholder="Leave blank to keep current" />
+        </div>
+      </div>
+      <div class="btn-grid">
+        <button class="btn btn-secondary" onclick="captureCampusLocation()">Use Current GPS</button>
+        <button class="btn btn-primary" onclick="saveSettings()">Save Settings</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

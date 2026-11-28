@@ -1,0 +1,6 @@
+{
+  "appId": "org.gossaigaonbedcollege.attendance",
+  "appName": "GBC Attendance",
+  "webDir": "www",
+  "bundledWebRuntime": false
+}
