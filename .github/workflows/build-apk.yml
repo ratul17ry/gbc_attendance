@@ -36,6 +36,8 @@ jobs:
               exit 1
             fi
           fi
+          mkdir -p www
+          mv -f index.html style.css app.js www/ 2>/dev/null || true
 
       - name: Download Offline Face-API.js & Model Weights
         run: |
@@ -52,6 +54,11 @@ jobs:
             face_recognition_model-shard2; do
             curl -fsSL "$BASE_URL/weights/$file" -o "www/libs/models/$file"
           done
+          # Add .bin extension so Capacitor serves them as binary files instead of index.html
+          for f in www/libs/models/*-shard*; do
+            mv "$f" "${f}.bin"
+          done
+          sed -i 's/-shard1/-shard1.bin/g; s/-shard2/-shard2.bin/g' www/libs/models/*-weights_manifest.json
 
       - name: Install NPM dependencies
         run: npm install
