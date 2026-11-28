@@ -71,17 +71,23 @@ async function pullFromSheet(silent = true) {
   if (!isSyncConfigured()) return;
   try {
     await flushPendingSync();
-    const res = await fetch(SYNC_URL);
-    if (!res.ok) return;
+    const url = SYNC_URL + (SYNC_URL.includes("?") ? "&" : "?") + "t=" + Date.now();
+    const res = await fetch(url, {
+      method: "GET",
+      redirect: "follow",
+      cache: "no-store"
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     if (data.ok) {
       if (Array.isArray(data.staff)) saveStaffStore(data.staff);
       if (Array.isArray(data.logs)) saveLogsStore(data.logs);
       if (data.settings) saveSettingsStore(data.settings);
-      if (!silent) showToast("Synced with Google Sheet");
+      if (!silent) showToast(`Synced (${data.logs.length} logs)`);
     }
   } catch (e) {
-    if (!silent) showToast("Offline mode — using saved data");
+    if (!silent) showToast("Sync error: " + (e.message || e));
+    console.error("Sync failed:", e);
   }
 }
 
