@@ -179,7 +179,42 @@ function logout() {
 }
 
 // ===== STAFF VIEW & GEOFENCE =====
-function openStaffView() {
+function getTodayDateStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getTodayStaffStatus() {
+  if (!currentUser || currentUser.role !== "staff") return { hasIn: false, hasOut: false };
+  const today = getTodayDateStr();
+  const myToday = getLogs().filter(l => l.id === currentUser.data.id && l.date === today);
+  return {
+    hasIn: myToday.some(l => l.type === "IN"),
+    hasOut: myToday.some(l => l.type === "OUT")
+  };
+}
+
+function updateStaffButtons() {
+  const btnIn = document.getElementById("btnCheckIn");
+  const btnOut = document.getElementById("btnCheckOut");
+  if (!btnIn || !btnOut) return;
+
+  const settings = getSettings();
+  const insideCampus = currentDistance !== null && currentDistance <= settings.radius;
+  const { hasIn, hasOut } = getTodayStaffStatus();
+
+  btnIn.textContent = hasIn ? "Checked IN ✓" : "Check-IN";
+  btnOut.textContent = hasOut ? "Checked OUT ✓" : "Check-OUT";
+
+  // 1 Check-IN per day, 1 Check-OUT per day (only after Check-IN)
+  btnIn.disabled = !insideCampus || isScanning || hasIn;
+  btnOut.disabled = !insideCampus || isScanning || !hasIn || hasOut;
+}
+
+async function openStaffView() {
   document.getElementById("loginView").classList.add("hidden");
   document.getElementById("adminView").classList.add("hidden");
   document.getElementById("staffView").classList.remove("hidden");
@@ -188,9 +223,22 @@ function openStaffView() {
   document.getElementById("staffWelcome").textContent = currentUser.data.name;
   document.getElementById("staffMeta").textContent = `${currentUser.data.id} • ${currentUser.data.desig}`;
 
+  const histMonth = document.getElementById("staffHistoryMonth");
+  if (histMonth && !histMonth.value) {
+    histMonth.value = getTodayDateStr().slice(0, 7);
+  }
+
   startCamera("staffVideo");
   checkGPS();
   renderStaffTodayLog();
+  renderStaffHistory();
+  updateStaffButtons();
+
+  // Refresh latest synced logs from Google Sheet in background
+  await pullFromSheet(true);
+  renderStaffTodayLog();
+  renderStaffHistory();
+  updateStaffButtons();
 }
 
 function haversineMeters(lat1, lon1, lat2, lon2) {
@@ -205,12 +253,10 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
 
 function checkGPS() {
   const box = document.getElementById("gpsBox");
-  const btnIn = document.getElementById("btnCheckIn");
-  const btnOut = document.getElementById("btnCheckOut");
   box.className = "status-box status-warn";
   box.textContent = "Acquiring GPS satellite fix...";
-  btnIn.disabled = true;
-  btnOut.disabled = true;
+  currentDistance = null;
+  updateStaffButtons();
 
   if (!navigator.geolocation) {
     box.className = "status-box status-err";
@@ -228,75 +274,95 @@ function checkGPS() {
       if (currentDistance <= settings.radius) {
         box.className = "status-box status-ok";
         box.textContent = `Inside College Campus (${currentDistance}m from center)`;
-        btnIn.disabled = false;
-        btnOut.disabled = false;
       } else {
         box.className = "status-box status-err";
         box.textContent = `Outside College Area (${currentDistance}m away — Limit: ${settings.radius}m)`;
-        btnIn.disabled = true;
-        btnOut.disabled = true;
       }
+      updateStaffButtons();
     },
     () => {
       box.className = "status-box status-err";
       box.textContent = "Enable Location/GPS on your phone and tap Refresh GPS.";
+      updateStaffButtons();
     },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
   );
 }
 
 async function markAttendance(type) {
+  if (isScanning) return;
   if (!modelsLoaded) return showToast("Face AI is still loading...");
+
   const settings = getSettings();
   if (currentDistance === null || currentDistance > settings.radius) {
     return showToast("You must be inside Gossaigaon B.Ed. College area!");
   }
 
-  const video = document.getElementById("staffVideo");
-  showToast("Scanning face...");
+  const { hasIn, hasOut } = getTodayStaffStatus();
+  if (type === "IN" && hasIn) return showToast("You have already marked Check-IN today.");
+  if (type === "OUT" && !hasIn) return showToast("Please mark Check-IN first.");
+  if (type === "OUT" && hasOut) return showToast("You have already marked Check-OUT today.");
 
-  const detection = await faceapi
-    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-    .withFaceLandmarks()
-    .withFaceDescriptor();
+  isScanning = true;
+  updateStaffButtons();
 
-  if (!detection) return showToast("No face detected. Look straight at the camera.");
+  try {
+    const video = document.getElementById("staffVideo");
+    showToast("Scanning face...");
 
-  const storedDescriptor = new Float32Array(currentUser.data.descriptor);
-  const distance = faceapi.euclideanDistance(detection.descriptor, storedDescriptor);
-  if (distance > 0.50) return showToast("Face did not match your enrolled profile!");
+    const detection = await faceapi
+      .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+      .withFaceLandmarks()
+      .withFaceDescriptor();
 
-  const now = new Date();
-  const entry = {
-    date: now.toISOString().slice(0, 10),
-    time: now.toTimeString().slice(0, 8),
-    id: currentUser.data.id,
-    name: currentUser.data.name,
-    desig: currentUser.data.desig,
-    type: type,
-    distance: currentDistance,
-    lat: currentCoords.latitude.toFixed(6),
-    lng: currentCoords.longitude.toFixed(6)
-  };
+    if (!detection) {
+      showToast("No face detected. Look straight at the camera.");
+      return;
+    }
 
-  const logs = getLogs();
-  logs.unshift(entry);
-  saveLogsStore(logs);
-  renderStaffTodayLog();
+    const storedDescriptor = new Float32Array(currentUser.data.descriptor);
+    const distance = faceapi.euclideanDistance(detection.descriptor, storedDescriptor);
+    if (distance > 0.50) {
+      showToast("Face did not match your enrolled profile!");
+      return;
+    }
 
-  const synced = await pushToSheet({ action: "log", payload: entry });
-  if (synced) {
-    showToast(`Marked (${type}) & Synced to Sheet!`);
-  } else {
-    const pending = getPending();
-    pending.push({ action: "log", payload: entry });
-    savePending(pending);
-    showToast(`Marked (${type}) Offline — will auto-sync later`);
+    const now = new Date();
+    const entry = {
+      date: getTodayDateStr(),
+      time: now.toTimeString().slice(0, 8),
+      id: currentUser.data.id,
+      name: currentUser.data.name,
+      desig: currentUser.data.desig,
+      type: type,
+      distance: currentDistance,
+      lat: currentCoords.latitude.toFixed(6),
+      lng: currentCoords.longitude.toFixed(6)
+    };
+
+    const logs = getLogs();
+    logs.unshift(entry);
+    saveLogsStore(logs);
+    renderStaffTodayLog();
+    renderStaffHistory();
+
+    const synced = await pushToSheet({ action: "log", payload: entry });
+    if (synced) {
+      showToast(`Marked (${type}) & Synced to Sheet!`);
+    } else {
+      const pending = getPending();
+      pending.push({ action: "log", payload: entry });
+      savePending(pending);
+      showToast(`Marked (${type}) Offline — will auto-sync later`);
+    }
+  } finally {
+    isScanning = false;
+    updateStaffButtons();
   }
 }
 
 function renderStaffTodayLog() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayDateStr();
   const myLogs = getLogs().filter(l => l.id === currentUser.data.id && l.date === today);
   const el = document.getElementById("staffTodayLog");
   if (!myLogs.length) {
@@ -305,6 +371,23 @@ function renderStaffTodayLog() {
   }
   el.innerHTML = "<b>Today's Punches:</b><br>" +
     myLogs.map(l => `• ${l.type} at ${l.time} (${l.distance}m)`).join("<br>");
+}
+
+function renderStaffHistory() {
+  if (!currentUser || currentUser.role !== "staff") return;
+  const month = document.getElementById("staffHistoryMonth").value;
+  const myLogs = getLogs().filter(l =>
+    l.id === currentUser.data.id && (!month || l.date.startsWith(month))
+  );
+  const tbody = document.getElementById("staffHistoryBody");
+  tbody.innerHTML = myLogs.map(l => `
+    <tr>
+      <td>${l.date}</td>
+      <td>${l.time}</td>
+      <td>${l.type}</td>
+      <td>${l.distance}</td>
+    </tr>
+  `).join("") || "<tr><td colspan='4'>No attendance records for this month.</td></tr>";
 }
 
 // ===== ADMIN VIEW =====
