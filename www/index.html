@@ -52,7 +52,7 @@
     <p class="footer-note">Gossaigaon B.Ed. College &bull; Face &amp; GPS Verification</p>
   </main>
 
-  <!-- STAFF VIEW (Attendance Only) -->
+<!-- STAFF VIEW (Attendance Only) -->
   <main id="staffView" class="container hidden">
     <div class="card">
       <div class="row-between staff-header">
@@ -78,6 +78,27 @@
       </div>
 
       <div id="staffTodayLog" class="today-log"></div>
+    </div>
+
+    <!-- STAFF ATTENDANCE HISTORY -->
+    <div class="card">
+      <div class="row-between wrap-gap">
+        <h3>My Attendance History</h3>
+        <input type="month" id="staffHistoryMonth" class="month-input" onchange="renderStaffHistory()" />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Time</th>
+              <th>Type</th>
+              <th>Dist (m)</th>
+            </tr>
+          </thead>
+          <tbody id="staffHistoryBody"></tbody>
+        </table>
+      </div>
     </div>
   </main>
 
