@@ -34,17 +34,32 @@ window.addEventListener("DOMContentLoaded", async () => {
   const monthInput = document.getElementById("filterMonth");
   if (monthInput) monthInput.value = new Date().toISOString().slice(0, 7);
 
+  const statusEl = document.getElementById("modelStatus");
   try {
-    const MODEL_URL = "./libs/models";
+    if (typeof faceapi === "undefined") {
+      throw new Error("face-api.min.js not loaded");
+    }
+
+    // Fallback to CPU if WebGL fails on this Android WebView
+    try {
+      await faceapi.tf.setBackend("webgl");
+      await faceapi.tf.ready();
+    } catch (e) {
+      await faceapi.tf.setBackend("cpu");
+      await faceapi.tf.ready();
+    }
+
+    const MODEL_URL = new URL("libs/models", window.location.href).href;
     await Promise.all([
       faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
       faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
       faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
     ]);
+
     modelsLoaded = true;
-    document.getElementById("modelStatus").textContent = "Offline Face AI Ready";
+    statusEl.textContent = "Offline Face AI Ready";
   } catch (err) {
-    document.getElementById("modelStatus").textContent = "Model load failed (check libs/models)";
+    statusEl.textContent = "Model error: " + (err && err.message ? err.message : err);
     console.error(err);
   }
 });
