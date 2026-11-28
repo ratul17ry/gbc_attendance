@@ -14,6 +14,7 @@ let currentUser = null;
 let activeStream = null;
 let currentDistance = null;
 let currentCoords = null;
+let isScanning = false;
 
 // ===== STORAGE HELPERS =====
 const getSettings = () => JSON.parse(localStorage.getItem("gbc_settings")) || { ...DEFAULT_SETTINGS };
