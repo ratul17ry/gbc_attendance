@@ -1,3 +1,6 @@
+// ===== GOOGLE SHEETS SYNC URL =====
+const SYNC_URL = "https://script.google.com/macros/s/AKfycbzw8EghZQkR5X9qy0pwGCnMHJNAuEE9_LTdTe8W9GM-kjFHfqC_ngDIUHHs_MULD172Rg/exec";
+
 // ===== DEFAULT CONFIGURATION =====
 const DEFAULT_SETTINGS = {
   lat: 26.45656,      // Gossaigaon B.Ed. College default latitude
@@ -7,7 +10,7 @@ const DEFAULT_SETTINGS = {
 };
 
 let modelsLoaded = false;
-let currentUser = null; // { role: 'admin' } or { role: 'staff', data: staffObj }
+let currentUser = null;
 let activeStream = null;
 let currentDistance = null;
 let currentCoords = null;
@@ -19,6 +22,8 @@ const getStaff = () => JSON.parse(localStorage.getItem("gbc_staff")) || [];
 const saveStaffStore = (list) => localStorage.setItem("gbc_staff", JSON.stringify(list));
 const getLogs = () => JSON.parse(localStorage.getItem("gbc_logs")) || [];
 const saveLogsStore = (logs) => localStorage.setItem("gbc_logs", JSON.stringify(logs));
+const getPending = () => JSON.parse(localStorage.getItem("gbc_pending")) || [];
+const savePending = (list) => localStorage.setItem("gbc_pending", JSON.stringify(list));
 
 // ===== TOAST =====
 function showToast(msg) {
@@ -29,18 +34,69 @@ function showToast(msg) {
   t._timer = setTimeout(() => t.classList.add("hidden"), 3000);
 }
 
-// ===== LOAD OFFLINE FACE MODELS ON STARTUP =====
+// ===== GOOGLE SHEETS SYNC HELPERS =====
+const isSyncConfigured = () => SYNC_URL && SYNC_URL.startsWith("https://script.google.com/");
+
+async function pushToSheet(bodyObj) {
+  if (!isSyncConfigured()) return false;
+  try {
+    const res = await fetch(SYNC_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(bodyObj)
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function flushPendingSync() {
+  if (!isSyncConfigured()) return;
+  const pending = getPending();
+  if (!pending.length) return;
+  const remaining = [];
+  for (const item of pending) {
+    const ok = await pushToSheet(item);
+    if (!ok) remaining.push(item);
+  }
+  savePending(remaining);
+  if (remaining.length < pending.length) {
+    showToast(`Synced ${pending.length - remaining.length} offline record(s)`);
+  }
+}
+
+async function pullFromSheet(silent = true) {
+  if (!isSyncConfigured()) return;
+  try {
+    await flushPendingSync();
+    const res = await fetch(SYNC_URL);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.ok) {
+      if (Array.isArray(data.staff)) saveStaffStore(data.staff);
+      if (Array.isArray(data.logs)) saveLogsStore(data.logs);
+      if (data.settings) saveSettingsStore(data.settings);
+      if (!silent) showToast("Synced with Google Sheet");
+    }
+  } catch (e) {
+    if (!silent) showToast("Offline mode — using saved data");
+  }
+}
+
+// ===== LOAD OFFLINE FACE MODELS & SYNC ON STARTUP =====
 window.addEventListener("DOMContentLoaded", async () => {
   const monthInput = document.getElementById("filterMonth");
   if (monthInput) monthInput.value = new Date().toISOString().slice(0, 7);
+
+  // Pull latest staff/settings/logs in background if online
+  pullFromSheet(true);
 
   const statusEl = document.getElementById("modelStatus");
   try {
     if (typeof faceapi === "undefined") {
       throw new Error("face-api.min.js not loaded");
     }
-
-    // Fallback to CPU if WebGL fails on this Android WebView
     try {
       await faceapi.tf.setBackend("webgl");
       await faceapi.tf.ready();
@@ -72,8 +128,7 @@ async function startCamera(videoId) {
       video: { facingMode: "user", width: { ideal: 480 }, height: { ideal: 360 } },
       audio: false
     });
-    const video = document.getElementById(videoId);
-    video.srcObject = activeStream;
+    document.getElementById(videoId).srcObject = activeStream;
   } catch (err) {
     showToast("Camera permission denied or unavailable");
   }
@@ -87,11 +142,14 @@ function stopCamera() {
 }
 
 // ===== LOGIN / LOGOUT =====
-function handleLogin() {
+async function handleLogin() {
   const user = document.getElementById("loginUser").value.trim();
   const pass = document.getElementById("loginPass").value.trim();
-  const settings = getSettings();
 
+  // Quick background refresh if online so newly enrolled staff can log in immediately
+  await pullFromSheet(true);
+
+  const settings = getSettings();
   if (user.toLowerCase() === "admin" && pass === settings.adminPass) {
     currentUser = { role: "admin" };
     openAdminView();
@@ -178,7 +236,7 @@ function checkGPS() {
         btnOut.disabled = true;
       }
     },
-    (err) => {
+    () => {
       box.className = "status-box status-err";
       box.textContent = "Enable Location/GPS on your phone and tap Refresh GPS.";
     },
@@ -201,25 +259,16 @@ async function markAttendance(type) {
     .withFaceLandmarks()
     .withFaceDescriptor();
 
-  if (!detection) {
-    return showToast("No face detected. Look straight at the camera.");
-  }
+  if (!detection) return showToast("No face detected. Look straight at the camera.");
 
   const storedDescriptor = new Float32Array(currentUser.data.descriptor);
   const distance = faceapi.euclideanDistance(detection.descriptor, storedDescriptor);
-
-  if (distance > 0.50) {
-    return showToast("Face did not match your enrolled profile!");
-  }
+  if (distance > 0.50) return showToast("Face did not match your enrolled profile!");
 
   const now = new Date();
-  const dateStr = now.toISOString().slice(0, 10);
-  const timeStr = now.toTimeString().slice(0, 8);
-
-  const logs = getLogs();
-  logs.unshift({
-    date: dateStr,
-    time: timeStr,
+  const entry = {
+    date: now.toISOString().slice(0, 10),
+    time: now.toTimeString().slice(0, 8),
     id: currentUser.data.id,
     name: currentUser.data.name,
     desig: currentUser.data.desig,
@@ -227,11 +276,22 @@ async function markAttendance(type) {
     distance: currentDistance,
     lat: currentCoords.latitude.toFixed(6),
     lng: currentCoords.longitude.toFixed(6)
-  });
-  saveLogsStore(logs);
+  };
 
-  showToast(`Attendance Marked (${type}) at ${timeStr}`);
+  const logs = getLogs();
+  logs.unshift(entry);
+  saveLogsStore(logs);
   renderStaffTodayLog();
+
+  const synced = await pushToSheet({ action: "log", payload: entry });
+  if (synced) {
+    showToast(`Marked (${type}) & Synced to Sheet!`);
+  } else {
+    const pending = getPending();
+    pending.push({ action: "log", payload: entry });
+    savePending(pending);
+    showToast(`Marked (${type}) Offline — will auto-sync later`);
+  }
 }
 
 function renderStaffTodayLog() {
@@ -247,19 +307,20 @@ function renderStaffTodayLog() {
 }
 
 // ===== ADMIN VIEW =====
-function openAdminView() {
+async function openAdminView() {
   document.getElementById("loginView").classList.add("hidden");
   document.getElementById("staffView").classList.add("hidden");
   document.getElementById("adminView").classList.remove("hidden");
   document.getElementById("logoutBtn").classList.remove("hidden");
 
+  await pullFromSheet(false);
   loadSettingsUI();
   renderStaffList();
   renderLogs();
   startCamera("adminVideo");
 }
 
-function switchAdminTab(tabName, btn) {
+async function switchAdminTab(tabName, btn) {
   document.querySelectorAll(".admin-tab").forEach(el => el.classList.add("hidden"));
   document.querySelectorAll(".tab").forEach(el => el.classList.remove("active"));
   document.getElementById(`tab-${tabName}`).classList.remove("hidden");
@@ -268,8 +329,8 @@ function switchAdminTab(tabName, btn) {
   if (tabName === "enroll") startCamera("adminVideo");
   else stopCamera();
 
-  if (tabName === "staffList") renderStaffList();
-  if (tabName === "logs") renderLogs();
+  if (tabName === "staffList") { await pullFromSheet(true); renderStaffList(); }
+  if (tabName === "logs") { await pullFromSheet(false); renderLogs(); }
   if (tabName === "settings") loadSettingsUI();
 }
 
@@ -295,25 +356,28 @@ async function enrollStaff() {
     .withFaceLandmarks()
     .withFaceDescriptor();
 
-  if (!detection) {
-    return showToast("No face detected! Ensure good lighting and look at the camera.");
-  }
+  if (!detection) return showToast("No face detected! Ensure good lighting.");
 
-  staffList.push({
-    id,
-    name,
-    desig: desig || "Staff",
-    pin,
+  const newStaff = {
+    id, name, desig: desig || "Staff", pin,
     descriptor: Array.from(detection.descriptor)
-  });
+  };
+  staffList.push(newStaff);
   saveStaffStore(staffList);
+
+  const synced = await pushToSheet({ action: "enroll", payload: newStaff });
+  if (!synced) {
+    const pending = getPending();
+    pending.push({ action: "enroll", payload: newStaff });
+    savePending(pending);
+  }
 
   document.getElementById("empId").value = "";
   document.getElementById("empName").value = "";
   document.getElementById("empDesig").value = "";
   document.getElementById("empPin").value = "";
 
-  showToast(`${name} enrolled successfully!`);
+  showToast(synced ? `${name} enrolled & synced!` : `${name} enrolled offline`);
   renderStaffList();
 }
 
@@ -332,11 +396,12 @@ function renderStaffList() {
   `).join("") || "<tr><td colspan='5'>No staff enrolled yet.</td></tr>";
 }
 
-function deleteStaff(idx) {
+async function deleteStaff(idx) {
   const list = getStaff();
-  list.splice(idx, 1);
+  const removed = list.splice(idx, 1)[0];
   saveStaffStore(list);
   renderStaffList();
+  await pushToSheet({ action: "deleteStaff", id: removed.id });
   showToast("Staff removed");
 }
 
@@ -356,8 +421,9 @@ function renderLogs() {
   `).join("") || "<tr><td colspan='6'>No attendance records found.</td></tr>";
 }
 
-// ===== OFFLINE CSV EXPORT (ANDROID CAPACITOR + BROWSER FALLBACK) =====
+// ===== CSV EXPORT (PULLS LATEST FROM GOOGLE SHEET FIRST) =====
 async function exportCSV() {
+  await pullFromSheet(true);
   const month = document.getElementById("filterMonth").value || "ALL";
   const logs = getLogs().filter(l => month === "ALL" || l.date.startsWith(month));
   if (!logs.length) return showToast("No records to export");
@@ -416,7 +482,7 @@ function captureCampusLocation() {
   );
 }
 
-function saveSettings() {
+async function saveSettings() {
   const s = getSettings();
   s.lat = parseFloat(document.getElementById("setLat").value) || s.lat;
   s.lng = parseFloat(document.getElementById("setLng").value) || s.lng;
@@ -425,5 +491,6 @@ function saveSettings() {
   if (newPass) s.adminPass = newPass;
 
   saveSettingsStore(s);
-  showToast("Geofence & settings saved!");
+  await pushToSheet({ action: "settings", payload: s });
+  showToast("Geofence & settings synced!");
 }
